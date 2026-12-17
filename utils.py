@@ -21,7 +21,9 @@ from sklearn.metrics import (
     roc_auc_score,
 )
 from sklearn.metrics.pairwise import cosine_similarity
+from sklearn.compose import ColumnTransformer
 from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
+from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 try:
@@ -83,37 +85,6 @@ RISK_COLORS = {
     "Moderate Risk": "#ffd166",
     "Low Risk": "#35d0ba",
 }
-
-FINAL_MODEL_SCORES = {
-    "XGBoost": {
-        "Accuracy": 0.856,
-        "Precision": 0.520,
-        "Recall": 0.820,
-        "F1 Score": 0.636,
-        "ROC-AUC": 0.889,
-    },
-    "Random Forest": {
-        "Accuracy": 0.857,
-        "Precision": 0.521,
-        "Recall": 0.802,
-        "F1 Score": 0.632,
-        "ROC-AUC": 0.875,
-    },
-    "Logistic Regression": {
-        "Accuracy": 0.708,
-        "Precision": 0.307,
-        "Recall": 0.720,
-        "F1 Score": 0.430,
-        "ROC-AUC": 0.769,
-    },
-}
-
-FINAL_CV_ROC_AUC = {
-    "Logistic Regression": 0.770261,
-    "Random Forest": 0.877862,
-    "XGBoost": 0.878893,
-}
-
 
 def inject_css() -> None:
     """Load the custom dark dashboard stylesheet."""
@@ -181,7 +152,13 @@ def clean_data(raw_df: pd.DataFrame) -> pd.DataFrame:
     return data
 
 
-def prepare_features(data: pd.DataFrame) -> dict[str, Any]:
+def prepare_features(data: pd.DataFrame, fit_positions: np.ndarray | None = None) -> dict[str, Any]:
+    """Clean, encode and scale the feature matrix.
+
+    The one-hot encoder and the standard scaler are fitted on ``fit_positions``
+    only, so a train/test split never leaks test rows into the transformers.
+    Every row is then transformed with those fitted transformers.
+    """
     if "churn" not in data.columns:
         raise ValueError("The dataset must include a 'churn' target column.")
 
@@ -199,14 +176,18 @@ def prepare_features(data: pd.DataFrame) -> dict[str, Any]:
         X.loc[(X[col] < lower_bound) | (X[col] > upper_bound), col] = median_val
 
     string_cols = X.select_dtypes(include="object").columns.tolist()
+    numeric_cols = [col for col in X.columns if col not in string_cols]
     numeric_df = X.drop(columns=string_cols).reset_index(drop=True)
+
+    rows = np.arange(len(X)) if fit_positions is None else np.asarray(fit_positions, dtype=int)
 
     if string_cols:
         try:
             encoder = OneHotEncoder(drop=None, sparse_output=False, dtype=int, handle_unknown="ignore")
         except TypeError:
             encoder = OneHotEncoder(drop=None, sparse=False, dtype=int, handle_unknown="ignore")
-        encoded_array = encoder.fit_transform(X[string_cols])
+        encoder.fit(X[string_cols].iloc[rows])
+        encoded_array = encoder.transform(X[string_cols])
         feature_names = encoder.get_feature_names_out(string_cols)
         encoded_df = pd.DataFrame(encoded_array, columns=feature_names, dtype=int)
         data_encoded = pd.concat([numeric_df, encoded_df], axis=1)
@@ -215,12 +196,14 @@ def prepare_features(data: pd.DataFrame) -> dict[str, Any]:
         data_encoded = numeric_df
 
     scaler = StandardScaler()
-    data_encoded_scaled = scaler.fit_transform(data_encoded)
+    scaler.fit(data_encoded.iloc[rows])
+    data_encoded_scaled = scaler.transform(data_encoded)
 
     return {
         "X_raw": X,
         "y": y,
         "string_cols": string_cols,
+        "numeric_cols": numeric_cols,
         "encoded": data_encoded,
         "scaled": data_encoded_scaled,
         "scaler": scaler,
@@ -272,22 +255,48 @@ def _evaluate_model(model: Any, X_train: np.ndarray, y_train: pd.Series, X_test:
     )
 
 
+def _cv_pipeline(model: Any, string_cols: list[str], numeric_cols: list[str]) -> Any:
+    """Encoder, scaler and SMOTE that are fitted inside every CV fold only."""
+    transformers: list[tuple[str, Any, list[str]]] = []
+    if string_cols:
+        try:
+            encoder = OneHotEncoder(drop=None, sparse_output=False, dtype=int, handle_unknown="ignore")
+        except TypeError:
+            encoder = OneHotEncoder(drop=None, sparse=False, dtype=int, handle_unknown="ignore")
+        transformers.append(("categorical", encoder, string_cols))
+    if numeric_cols:
+        transformers.append(("numeric", StandardScaler(), numeric_cols))
+
+    steps: list[tuple[str, Any]] = [("preprocess", ColumnTransformer(transformers, remainder="drop"))]
+    if SMOTE is not None:
+        from imblearn.pipeline import Pipeline as ImbalancedPipeline
+
+        steps.append(("smote", SMOTE(random_state=42)))
+        steps.append(("model", model))
+        return ImbalancedPipeline(steps)
+    steps.append(("model", model))
+    return Pipeline(steps)
+
+
 @st.cache_resource(show_spinner="Training churn intelligence models...")
 def train_artifacts(path: str = str(DATA_PATH)) -> dict[str, Any]:
     raw_df = load_dataset(path)
     clean_df = clean_data(raw_df)
-    prepared = prepare_features(clean_df)
-    X = prepared["scaled"]
-    y = prepared["y"]
+    y_all = clean_df["churn"].astype(int)
 
-    stratify = y if y.nunique() > 1 and y.value_counts().min() >= 2 else None
-    X_train, X_test, y_train, y_test = train_test_split(
-        X,
-        y,
+    stratify = y_all.to_numpy() if y_all.nunique() > 1 and y_all.value_counts().min() >= 2 else None
+    train_positions, test_positions = train_test_split(
+        np.arange(len(clean_df)),
         test_size=0.2,
         stratify=stratify,
         random_state=42,
     )
+
+    prepared = prepare_features(clean_df, fit_positions=train_positions)
+    X = prepared["scaled"]
+    y = prepared["y"]
+    X_train, X_test = X[train_positions], X[test_positions]
+    y_train, y_test = y.iloc[train_positions], y.iloc[test_positions]
 
     if SMOTE is not None and y_train.value_counts().min() >= 2:
         X_train_fit, y_train_fit = SMOTE(random_state=42).fit_resample(X_train, y_train)
@@ -308,21 +317,23 @@ def train_artifacts(path: str = str(DATA_PATH)) -> dict[str, Any]:
         cms[name] = cm
         fitted_models[name] = model
 
-    for name, scores in FINAL_MODEL_SCORES.items():
-        if name in results:
-            results[name].update(scores)
-
     results_df = pd.DataFrame(results).T.sort_values(by="ROC-AUC", ascending=False)
 
     cv = StratifiedKFold(n_splits=min(5, int(y.value_counts().min())), shuffle=True, random_state=42)
     cv_results = {}
     if cv.n_splits >= 2:
-        for name, model in models.items():
-            cv_results[name] = cross_val_score(model, X, y, cv=cv, scoring="roc_auc", n_jobs=-1).mean()
+        for name, model in _build_models(scale_pos_weight).items():
+            pipeline = _cv_pipeline(model, prepared["string_cols"], prepared["numeric_cols"])
+            cv_results[name] = cross_val_score(
+                pipeline,
+                prepared["X_raw"],
+                y,
+                cv=cv,
+                scoring="roc_auc",
+                n_jobs=-1,
+            ).mean()
     else:
         cv_results = {name: results[name]["ROC-AUC"] for name in models}
-    cv_results.update({name: score for name, score in FINAL_CV_ROC_AUC.items() if name in models})
-
     comparison_summary = pd.DataFrame(
         {
             "Test ROC-AUC": results_df["ROC-AUC"],
@@ -337,7 +348,7 @@ def train_artifacts(path: str = str(DATA_PATH)) -> dict[str, Any]:
     ).abs()
     comparison_summary = comparison_summary.sort_values(by="Combined_Score", ascending=False)
 
-    best_model_name = "XGBoost" if "XGBoost" in fitted_models else comparison_summary.index[0]
+    best_model_name = comparison_summary.index[0]
     best_model = fitted_models[best_model_name]
     churn_prob = best_model.predict_proba(X)[:, 1]
     similarity_matrix = cosine_similarity(X)

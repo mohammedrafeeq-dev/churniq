@@ -26,7 +26,7 @@ with hero_left:
             <h1>Customer churn prediction that feels like a commercial SaaS product.</h1>
             <p>
                 A polished Streamlit intelligence layer for your Colab ML project: churn modeling,
-                XGBoost scoring, segmentation, recommendations, and business analytics in one dashboard.
+                model scoring, segmentation, recommendations, and business analytics in one dashboard.
             </p>
         </div>
         """,
