@@ -2,7 +2,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from utils import DATA_PATH, kpi_card, page_config, render_sidebar, section_header, train_artifacts
+from utils import DATA_PATH, TARGET_COLUMN, kpi_card, page_config, render_sidebar, section_header, train_artifacts
 
 
 page_config("Home")
@@ -64,7 +64,7 @@ c1, c2, c3, c4 = st.columns(4)
 with c1:
     kpi_card("Customers", f"{len(raw):,}", "Active profiles", "cyan")
 with c2:
-    kpi_card("Observed churn", f"{clean['churn'].mean():.1%}", "Dataset baseline", "pink")
+    kpi_card("Observed churn", f"{clean[TARGET_COLUMN].mean():.1%}", "Dataset baseline", "pink")
 with c3:
     kpi_card("High-risk accounts", f"{profiles['high_risk'].sum():,}", "Model scored", "orange")
 with c4:

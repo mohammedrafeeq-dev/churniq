@@ -47,18 +47,18 @@ DATA_PATH = ROOT / "data" / "dataset.csv"
 MODEL_DIR = ROOT / "model"
 STYLE_PATH = ROOT / "assets" / "style.css"
 
-DROP_COLUMNS = [
-    "customer_id",
-    "country",
-    "signup_date",
-    "last_purchase_date",
-    "acquisition_channel",
-    "email_open_rate",
-    "email_click_rate",
-    "coupon_code",
-    "lifetime_value",
-    "payment_method",
-]
+TARGET_COLUMN = "Churn"
+
+DATASET_SOURCE = (
+    "UCI Machine Learning Repository, Iranian Churn dataset (ID 563): 3,150 customers "
+    "collected from an Iranian telecom company over 12 months, CC BY 4.0"
+)
+
+# Coded categoricals in the published dataset, mapped to readable labels.
+CATEGORICAL_LABELS = {
+    "Tariff Plan": {1: "Pay as you go", 2: "Contractual"},
+    "Status": {1: "Active", 2: "Inactive"},
+}
 
 RETENTION_STRATEGIES = {
     "Critical Risk": (
@@ -126,28 +126,13 @@ def load_dataset(path: str = str(DATA_PATH)) -> pd.DataFrame:
 
 
 def clean_data(raw_df: pd.DataFrame) -> pd.DataFrame:
-    """Reproduce the notebook cleaning and feature-engineering logic."""
+    """Normalise the Iranian Churn schema: tidy the column names and label the coded fields."""
     data = raw_df.copy()
-    data = data.drop(columns=[col for col in DROP_COLUMNS if col in data.columns], errors="ignore")
+    data.columns = [" ".join(str(col).split()) for col in data.columns]
 
-    if "gender" in data.columns:
-        data["gender"] = data["gender"].replace("Other", np.nan)
-        if data["gender"].notna().any():
-            data["gender"] = data["gender"].fillna(data["gender"].mode()[0])
-
-    if "age" in data.columns:
-        data["age"] = data["age"].mask((data["age"] < 18) | (data["age"] > 75), 0)
-        data["age"] = data["age"].fillna(data["age"].median())
-
-    for col in ["satisfaction_score", "total_spent"]:
-        if col in data.columns:
-            data[col] = data[col].fillna(data[col].median())
-
-    if "total_spent" in data.columns and "total_visits" in data.columns:
-        data["spend_per_visit"] = data["total_spent"] / (data["total_visits"] + 1e-6)
-
-    if "avg_session_time" in data.columns and "total_visits" in data.columns:
-        data["total_time_spent"] = data["avg_session_time"] * data["total_visits"]
+    for column, mapping in CATEGORICAL_LABELS.items():
+        if column in data.columns:
+            data[column] = data[column].map(mapping).fillna(data[column].astype(str))
 
     return data
 
@@ -159,21 +144,15 @@ def prepare_features(data: pd.DataFrame, fit_positions: np.ndarray | None = None
     only, so a train/test split never leaks test rows into the transformers.
     Every row is then transformed with those fitted transformers.
     """
-    if "churn" not in data.columns:
-        raise ValueError("The dataset must include a 'churn' target column.")
+    if TARGET_COLUMN not in data.columns:
+        raise ValueError(f"The dataset must include a '{TARGET_COLUMN}' target column.")
 
-    X = data.drop("churn", axis=1).copy()
-    y = data["churn"].astype(int)
+    X = data.drop(TARGET_COLUMN, axis=1).copy()
+    y = data[TARGET_COLUMN].astype(int)
 
-    numeric_columns = X.select_dtypes(include=np.number).columns
-    for col in numeric_columns:
-        q1 = X[col].quantile(0.25)
-        q3 = X[col].quantile(0.75)
-        iqr = q3 - q1
-        lower_bound = q1 - 1.5 * iqr
-        upper_bound = q3 + 1.5 * iqr
-        median_val = X[col].median()
-        X.loc[(X[col] < lower_bound) | (X[col] > upper_bound), col] = median_val
+    # No outlier capping here: the usage fields (seconds of use, frequency, SMS) are
+    # heavy-tailed, and pulling everything beyond 1.5 IQR back to the median would
+    # erase the signal those fields carry. The scaler handles the linear models.
 
     string_cols = X.select_dtypes(include="object").columns.tolist()
     numeric_cols = [col for col in X.columns if col not in string_cols]
@@ -282,7 +261,7 @@ def _cv_pipeline(model: Any, string_cols: list[str], numeric_cols: list[str]) ->
 def train_artifacts(path: str = str(DATA_PATH)) -> dict[str, Any]:
     raw_df = load_dataset(path)
     clean_df = clean_data(raw_df)
-    y_all = clean_df["churn"].astype(int)
+    y_all = clean_df[TARGET_COLUMN].astype(int)
 
     stratify = y_all.to_numpy() if y_all.nunique() > 1 and y_all.value_counts().min() >= 2 else None
     train_positions, test_positions = train_test_split(
@@ -319,6 +298,15 @@ def train_artifacts(path: str = str(DATA_PATH)) -> dict[str, Any]:
 
     results_df = pd.DataFrame(results).T.sort_values(by="ROC-AUC", ascending=False)
 
+    majority_class = int(y_test.mode().iloc[0])
+    baseline = {
+        "label": f"Majority class (always predict {'churn' if majority_class == 1 else 'no churn'})",
+        "accuracy": float((y_test == majority_class).mean()),
+        "roc_auc": 0.5,
+        "n_test": int(len(y_test)),
+        "positive_rate": float(y_test.mean()),
+    }
+
     cv = StratifiedKFold(n_splits=min(5, int(y.value_counts().min())), shuffle=True, random_state=42)
     cv_results = {}
     if cv.n_splits >= 2:
@@ -346,6 +334,10 @@ def train_artifacts(path: str = str(DATA_PATH)) -> dict[str, Any]:
     comparison_summary["Gap"] = (
         comparison_summary["Test ROC-AUC"] - comparison_summary["CV ROC-AUC"]
     ).abs()
+    comparison_summary["Test Accuracy"] = results_df["Accuracy"]
+    comparison_summary["vs majority baseline"] = (
+        comparison_summary["Test Accuracy"] - baseline["accuracy"]
+    )
     comparison_summary = comparison_summary.sort_values(by="Combined_Score", ascending=False)
 
     best_model_name = comparison_summary.index[0]
@@ -373,6 +365,7 @@ def train_artifacts(path: str = str(DATA_PATH)) -> dict[str, Any]:
         "results_df": results_df,
         "comparison_summary": comparison_summary,
         "confusion_matrices": cms,
+        "baseline": baseline,
         "customer_profiles": customer_profiles,
         "similarity_matrix": similarity_matrix,
     }
@@ -410,7 +403,7 @@ def dump_artifact(obj: Any, path: Path) -> None:
 def encode_prediction_input(input_df: pd.DataFrame, artifacts: dict[str, Any]) -> pd.DataFrame:
     prepared = artifacts["prepared"]
     clean_input = clean_data(input_df)
-    X = clean_input.drop(columns=["churn"], errors="ignore")
+    X = clean_input.drop(columns=[TARGET_COLUMN], errors="ignore")
 
     for col in prepared["X_raw"].columns:
         if col not in X.columns:
@@ -548,8 +541,12 @@ def model_health_summary(artifacts: dict[str, Any]) -> list[str]:
         summary = comparison.loc[artifacts["best_model_name"]]
     else:
         summary = comparison.iloc[0]
+    baseline = artifacts["baseline"]
+    best_accuracy = float(artifacts["results_df"].loc[artifacts["best_model_name"], "Accuracy"])
     return [
         f"Best production candidate: {artifacts['best_model_name']}",
         f"Combined ROC-AUC: {summary['Combined_Score']:.3f}",
         f"Generalization gap: {summary['Gap']:.3f}",
+        f"{baseline['label']}: {baseline['accuracy']:.1%} accuracy on the {baseline['n_test']}-customer holdout",
+        f"Best model accuracy {best_accuracy:.1%} ({best_accuracy - baseline['accuracy']:+.1%} vs baseline)",
     ]

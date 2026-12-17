@@ -39,16 +39,16 @@ ChurnIQ combines predictive modeling, segmentation, visual analytics, and simila
 
 ## Machine Learning Workflow
 
-1. Load customer sales and marketing data.
-2. Clean missing and invalid values in gender, age, satisfaction score, and total spent.
-3. Engineer behavioral features such as `spend_per_visit` and `total_time_spent`.
-4. Treat numerical outliers with IQR-based replacement.
-5. Encode categorical fields and scale numerical features.
-6. Balance churn classes with SMOTE.
-7. Train and compare Logistic Regression, Random Forest, and XGBoost.
-8. Evaluate models with Accuracy, Precision, Recall, F1 Score, ROC-AUC, CV ROC-AUC, and stability gap.
-9. Build a cosine-similarity matrix for customer recommendations.
-10. Segment customers with KMeans and assign retention strategy labels.
+1. Load the 3,150-row Iranian Churn file and tidy the column names.
+2. Map the coded fields (tariff plan, status) to readable labels.
+3. Split 80/20, stratified on the target, `random_state=42`: 2,520 training rows, 630 held out.
+4. Fit the one-hot encoder and the standard scaler on the training rows only, then transform both parts.
+5. Apply SMOTE to the training rows only, so no synthetic row reaches the holdout.
+6. Train and compare Logistic Regression, Random Forest and XGBoost with class weighting.
+7. Evaluate on the holdout: accuracy, precision, recall, F1, ROC-AUC and confusion matrices.
+8. Score the same three models with 5-fold stratified cross-validation that refits preprocessing and SMOTE inside every fold.
+9. Compare every model against the majority-class baseline on the same holdout.
+10. Rank by combined test and CV ROC-AUC, build a cosine-similarity matrix for customer recommendations, and segment customers with KMeans.
 
 ## Tech Stack
 
@@ -117,13 +117,28 @@ streamlit run app.py --server.port 8502
 
 ## Dataset
 
-The included `data/dataset.csv` is a demo dataset with the expected churn schema. To use your own data, replace that file while keeping the same filename.
+`data/dataset.csv` is the UCI Machine Learning Repository **Iranian Churn** dataset (ID 563): 3,150 customers of an Iranian telecom company, collected over 12 months, published under CC BY 4.0. 495 of them churned (15.7%). Thirteen input columns: call failures, complaints, subscription length, charge amount, seconds of use, frequency of use, frequency of SMS, distinct called numbers, age group, tariff plan, status, age and customer value. The target column is `Churn`.
 
-The target column must be:
+Source: https://archive.ics.uci.edu/dataset/563/iranian+churn+dataset
 
-```text
-churn
-```
+Two coded fields are mapped to words before modelling: `Tariff Plan` 1/2 to pay as you go / contractual, and `Status` 1/2 to active / inactive. Nothing is imputed, because the published file has no missing values, and no outliers are capped: the usage fields are heavy-tailed, and pulling everything past 1.5 IQR back to the median would erase the signal they carry.
+
+To use your own data, replace the file with the same columns and target.
+
+## Results
+
+Measured on the 630-customer holdout (99 churners), from the app's own training run on the committed file, with preprocessing and SMOTE fitted on the training rows only:
+
+| Model | Accuracy | Precision | Recall | F1 | ROC-AUC | CV ROC-AUC |
+| --- | --- | --- | --- | --- | --- | --- |
+| XGBoost | 0.9635 | 0.8333 | 0.9596 | 0.8920 | 0.9911 | 0.9876 |
+| Random Forest | 0.9540 | 0.7966 | 0.9495 | 0.8664 | 0.9853 | 0.9850 |
+| Logistic Regression | 0.8381 | 0.4913 | 0.8586 | 0.6250 | 0.9247 | 0.9336 |
+| Majority class (always "no churn") | 0.8429 | 0.000 | 0.000 | 0.000 | 0.500 | — |
+
+XGBoost catches 95 of the 99 churners and raises 19 false alarms (confusion matrix `[[512, 19], [4, 95]]`, rows actual non-churn/churn). The majority-class baseline gets 84.3% accuracy by never predicting churn, so accuracy alone is not evidence: XGBoost is 12.1 points above it, and logistic regression sits 0.5 points *below* it while catching 86% of churners. That is why the page leads with ROC-AUC and recall and shows the baseline next to every model.
+
+The split is 80/20, stratified, `random_state=42`; cross-validation is 5-fold stratified and refits the encoder, scaler and SMOTE inside each fold. The run is deterministic, so these numbers reproduce on every start.
 
 ## Model Artifacts
 
