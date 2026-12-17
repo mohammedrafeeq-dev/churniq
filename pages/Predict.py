@@ -45,7 +45,15 @@ with left:
             target_col = cols[idx % 2]
             with target_col:
                 series = X_template[col]
-                if pd.api.types.is_numeric_dtype(series):
+                if pd.api.types.is_numeric_dtype(series) and pd.api.types.is_integer_dtype(series):
+                    inputs[col] = st.number_input(
+                        col.replace("_", " ").title(),
+                        min_value=int(series.min()),
+                        max_value=int(series.max()),
+                        value=int(series.median()),
+                        step=1,
+                    )
+                elif pd.api.types.is_numeric_dtype(series):
                     min_val = float(series.min())
                     max_val = float(series.max())
                     default = float(series.median())

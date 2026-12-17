@@ -28,6 +28,19 @@ for item in model_health_summary(artifacts):
 tab1, tab2, tab3 = st.tabs(["Model Comparison", "Confusion Matrix", "Feature Importance"])
 
 with tab1:
+    baseline = artifacts["baseline"]
+    accuracy_view = results[["Model", "Accuracy"]].copy()
+    accuracy_view["Majority baseline"] = baseline["accuracy"]
+    fig = px.bar(
+        accuracy_view,
+        x="Model",
+        y=["Accuracy", "Majority baseline"],
+        barmode="group",
+        title=f"Accuracy against the majority-class baseline on the {baseline['n_test']}-customer holdout",
+    )
+    fig.update_layout(template=dark_template(), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", yaxis_range=[0, 1])
+    st.plotly_chart(fig, width="stretch")
+
     fig = px.bar(
         results,
         x="Model",

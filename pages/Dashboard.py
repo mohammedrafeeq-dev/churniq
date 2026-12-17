@@ -3,7 +3,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from utils import DATA_PATH, dark_template, kpi_card, page_config, render_sidebar, section_header, train_artifacts
+from utils import DATA_PATH, TARGET_COLUMN, dark_template, kpi_card, page_config, render_sidebar, section_header, train_artifacts
 
 
 page_config("Dashboard")
@@ -26,15 +26,13 @@ section_header(
 
 c1, c2, c3, c4 = st.columns(4)
 with c1:
-    kpi_card("Churn rate", f"{data['churn'].mean():.1%}", "Actual target", "pink")
+    kpi_card("Churn rate", f"{data[TARGET_COLUMN].mean():.1%}", "Actual target", "pink")
 with c2:
     kpi_card("Predicted high risk", f"{profiles['high_risk'].mean():.1%}", "Model portfolio", "orange")
 with c3:
-    revenue_col = "total_spent" if "total_spent" in data.columns else data.select_dtypes(include=np.number).columns[0]
-    kpi_card("Total revenue", f"${data[revenue_col].sum():,.0f}", revenue_col, "green")
+    kpi_card("Avg customer value", f"${data['Customer Value'].mean():,.1f}", "Customer Value", "green")
 with c4:
-    sat = data["satisfaction_score"].mean() if "satisfaction_score" in data.columns else 0
-    kpi_card("Avg satisfaction", f"{sat:.2f}", "Median-filled", "cyan")
+    kpi_card("Avg subscription", f"{data['Subscription Length'].mean():.1f} mo", "Subscription Length", "cyan")
 
 tab1, tab2, tab3 = st.tabs(["Churn Analytics", "Customer Segments", "Correlation Lab"])
 
@@ -44,7 +42,7 @@ with tab1:
         fig = px.histogram(
             data,
             x="churn_probability",
-            color="churn",
+            color=TARGET_COLUMN,
             nbins=30,
             barmode="overlay",
             color_discrete_sequence=["#35d0ba", "#ff477e"],
@@ -53,24 +51,24 @@ with tab1:
         fig.update_layout(template=dark_template(), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", yaxis_title="Customers")
         st.plotly_chart(fig, width="stretch")
     with right:
-        if "total_spent" in data.columns and "satisfaction_score" in data.columns:
+        if "Charge Amount" in data.columns and "Customer Value" in data.columns:
             fig = px.scatter(
                 data,
-                x="satisfaction_score",
-                y="total_spent",
+                x="Charge Amount",
+                y="Customer Value",
                 color="churn_probability",
                 size="churn_probability",
                 color_continuous_scale=["#35d0ba", "#ffd166", "#ff477e"],
-                title="Satisfaction vs spend risk map",
+                title="Customer value by charge amount and predicted risk",
             )
             fig.update_layout(template=dark_template(), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
             st.plotly_chart(fig, width="stretch")
 
     numeric_cols = data.select_dtypes(include=np.number).columns.tolist()
-    selected = st.multiselect("Revenue and behavior fields", numeric_cols, default=[c for c in ["total_spent", "total_visits", "avg_session_time", "spend_per_visit"] if c in numeric_cols])
+    selected = st.multiselect("Behaviour fields to compare", numeric_cols, default=[c for c in ["Seconds of Use", "Frequency of use", "Frequency of SMS", "Customer Value"] if c in numeric_cols])
     if selected:
-        agg = data.groupby("churn")[selected].mean().reset_index()
-        fig = px.bar(agg, x="churn", y=selected, barmode="group", title="Average behavior by churn class")
+        agg = data.groupby(TARGET_COLUMN)[selected].mean().reset_index()
+        fig = px.bar(agg, x=TARGET_COLUMN, y=selected, barmode="group", title="Average behaviour by churn class")
         fig.update_layout(template=dark_template(), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
         st.plotly_chart(fig, width="stretch")
 
